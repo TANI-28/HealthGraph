@@ -1,0 +1,270 @@
+version: '3.8'
+
+services:
+  # Infrastructure Services
+  postgres:
+    image: postgres:15-alpine
+    container_name: healthgraph-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  neo4j:
+    image: neo4j:5.15-community
+    container_name: healthgraph-neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password}
+      NEO4J_PLUGINS: '["apoc"]'
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  redis:
+    image: redis:7-alpine
+    container_name: healthgraph-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: healthgraph-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: healthgraph-zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Microservices
+  config-server:
+    build:
+      context: ./config-server
+      dockerfile: Dockerfile
+    container_name: healthgraph-config-server
+    ports:
+      - "8888:8888"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  discovery-server:
+    build:
+      context: ./discovery-server
+      dockerfile: Dockerfile
+    container_name: healthgraph-discovery-server
+    ports:
+      - "8761:8761"
+    depends_on:
+      - config-server
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: healthgraph-api-gateway
+    ports:
+      - "8080:8080"
+    depends_on:
+      - discovery-server
+      - redis
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-auth-service
+    ports:
+      - "8081:8081"
+    depends_on:
+      - discovery-server
+      - postgres
+      - redis
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/healthgraph_auth
+      - SPRING_DATA_REDIS_HOST=redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  patient-service:
+    build:
+      context: ./patient-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-patient-service
+    ports:
+      - "8082:8082"
+    depends_on:
+      - discovery-server
+      - postgres
+      - redis
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/healthgraph_patient
+      - SPRING_DATA_REDIS_HOST=redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  medical-records-service:
+    build:
+      context: ./medical-records-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-medical-records-service
+    ports:
+      - "8083:8083"
+    depends_on:
+      - discovery-server
+      - postgres
+      - kafka
+      - redis
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/healthgraph_medical
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - SPRING_DATA_REDIS_HOST=redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  health-timeline-service:
+    build:
+      context: ./health-timeline-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-timeline-service
+    ports:
+      - "8084:8084"
+    depends_on:
+      - discovery-server
+      - neo4j
+      - kafka
+      - redis
+    environment:
+      - SPRING_NEO4J_URI=bolt://neo4j:7687
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - SPRING_DATA_REDIS_HOST=redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-ai-service
+    ports:
+      - "8085:8085"
+    depends_on:
+      - discovery-server
+      - redis
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - SPRING_DATA_REDIS_HOST=redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  notification-service:
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-notification-service
+    ports:
+      - "8086:8086"
+    depends_on:
+      - discovery-server
+      - postgres
+      - kafka
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/healthgraph_notification
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  ocr-service:
+    build:
+      context: ./ocr-service
+      dockerfile: Dockerfile
+    container_name: healthgraph-ocr-service
+    ports:
+      - "8087:8087"
+    depends_on:
+      - discovery-server
+      - kafka
+    environment:
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  postgres_data:
+  neo4j_data:
+  redis_data:

@@ -1,0 +1,88 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
+      routes:
+        - id: auth-service
+          uri: lb://auth-service
+          predicates:
+            - Path=/auth/**
+          filters:
+            - StripPrefix=0
+
+        - id: patient-service
+          uri: lb://patient-service
+          predicates:
+            - Path=/api/v1/patients/**
+          filters:
+            - StripPrefix=0
+
+        - id: medical-records-service
+          uri: lb://medical-records-service
+          predicates:
+            - Path=/api/v1/records/**
+          filters:
+            - StripPrefix=0
+
+        - id: health-timeline-service
+          uri: lb://health-timeline-service
+          predicates:
+            - Path=/api/v1/timeline/**
+          filters:
+            - StripPrefix=0
+
+        - id: ai-service
+          uri: lb://ai-service
+          predicates:
+            - Path=/api/v1/ai/**
+          filters:
+            - StripPrefix=0
+
+        - id: notification-service
+          uri: lb://notification-service
+          predicates:
+            - Path=/api/v1/notifications/**
+          filters:
+            - StripPrefix=0
+
+        - id: ocr-service
+          uri: lb://ocr-service
+          predicates:
+            - Path=/api/v1/ocr/**
+          filters:
+            - StripPrefix=0
+
+      default-filters:
+        - name: RequestRateLimiter
+          args:
+            redis-rate-limiter.replenishRate: 10
+            redis-rate-limiter.burstCapacity: 20
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+jwt:
+  secret: HealthGraphSecretKeyForJWTTokenGenerationMustBeLongEnough2024!
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,gateway
